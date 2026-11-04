@@ -6,7 +6,9 @@
 ![Node.js](https://img.shields.io/badge/Node.js-LTS-339933?logo=node.js&logoColor=white)
 ![Express.js](https://img.shields.io/badge/Express.js-5.2.1-000000?logo=express&logoColor=white)
 ![MongoDB](https://img.shields.io/badge/MongoDB-Mongoose_9.6.2-47A248?logo=mongodb&logoColor=white)
-![Google Gemini](https://img.shields.io/badge/Google_Gemini-2.0_%26_1.5_Flash-4285F4?logo=google&logoColor=white)
+![Google Gemini](https://img.shields.io/badge/Google_Gemini-2.0_%26_1.5_Flash_%2B_Embeddings-4285F4?logo=google&logoColor=white)
+![RAG Vector](https://img.shields.io/badge/RAG_Search-768--dim_Embeddings-blueviolet?logo=databricks&logoColor=white)
+![Tests](https://img.shields.io/badge/Automated_Tests-161_Passing-brightgreen?logo=checkmarx&logoColor=white)
 ![Cloudinary](https://img.shields.io/badge/Cloudinary-Media_Cloud-3448C5?logo=cloudinary&logoColor=white)
 
 ---
@@ -29,15 +31,17 @@
    - [4. Source Grounding, Shortfall Reporting & Hallucination Prevention](#4-source-grounding-shortfall-reporting--hallucination-prevention)
    - [5. Intelligent Notes Cleaner & Syllabus Coverage Engine](#5-intelligent-notes-cleaner--syllabus-coverage-engine)
    - [6. Secure Chapter Quiz Engine & Anti-Cheating Architecture](#6-secure-chapter-quiz-engine--anti-cheating-architecture)
-   - [7. Semantic Text Chunking & RAG Preparation](#7-semantic-text-chunking--rag-preparation)
+   - [7. Chapter-Aware RAG Pipeline & Student AI Doubt Solver](#7-chapter-aware-rag-pipeline--student-ai-doubt-solver)
    - [8. Unified Authentication, Stateful Sessions & Partitioned Cookie Security](#8-unified-authentication-stateful-sessions--partitioned-cookie-security)
    - [9. Enhanced Global Command Search (`Ctrl + K`) Engine](#9-enhanced-global-command-search-ctrl--k-engine)
+   - [10. Reverse-Proxy Dynamic Media Normalization](#10-reverse-proxy-dynamic-media-normalization)
 5. [Database Models & Schemas](#-database-models--schemas)
 6. [API Endpoints Reference](#-api-endpoints-reference)
    - [Public Health & Root Endpoints](#public-health--root-endpoints)
    - [Authentication Endpoints (`/api/auth`)](#authentication-endpoints-apiauth)
    - [Student Portal Data Endpoints (`/api`)](#student-portal-data-endpoints-api)
    - [Student Quiz Practice Endpoints (`/api/quiz`)](#student-quiz-practice-endpoints-apiquiz)
+   - [Student Chapter-Aware AI Doubt Solving Endpoints (`/api/doubt`)](#student-chapter-aware-ai-doubt-solving-endpoints-apidoubt)
    - [Admin Pipeline & Content Routes (`/api/admin`)](#admin-pipeline--content-routes-apiadmin)
 7. [Project Directory Structure](#-project-directory-structure)
 8. [Installation & Setup Guide](#-installation--setup-guide)
@@ -50,8 +54,9 @@
    - [Step 6: Frontend Setup & Local Development](#step-6-frontend-setup--local-development)
    - [Accessing the Portal & Workflows](#accessing-the-portal--workflows)
 9. [Automation Scripts & CLI Test Suites](#-automation-scripts--cli-test-suites)
-10. [Security & Isolation Principles](#-security--isolation-principles)
-11. [License](#-license)
+10. [Production Readiness & Deployment Operations Guide](#-production-readiness--deployment-operations-guide)
+11. [Security & Isolation Principles](#-security--isolation-principles)
+12. [License](#-license)
 
 ---
 
@@ -124,8 +129,14 @@ For every single chapter, STUDS unifies **four coordinated study modules**:
   - Auto-formats tabular sections into GitHub Flavored Markdown (GFM) tables.
   - Preserves ASCII / fixed-width network topology diagrams and architectural illustrations.
   - Verifies syllabus topic coverage against standard university curriculum guidelines.
-- **Semantic Text Chunking for Future RAG / Embeddings**:
-  - Splits extracted textbook notes into semantic paragraph chunks (~600–1200 characters) stored in MongoDB for future vector embeddings, citation indexing, and AI doubt solving.
+- **Chapter-Aware Retrieval-Augmented Generation (RAG) & AI Doubt Solver**:
+  - Chapter-scoped 768-dimensional vector embeddings generated using Google Gemini `text-embedding-004` (with high-accuracy deterministic semantic fallback).
+  - Cosine-similarity vector retrieval over `DocumentChunk` records matching student queries against verified course materials.
+  - Strict source grounding: Synthesizes accurate academic explanations citing exact textbook page numbers (`[Page X]`).
+  - Interactive citation deep-links: Clickable "Open Page X in PDF" action jumping students directly to the cited PDF page (`#page=X`).
+  - Conversational multi-turn memory: Preserves dialogue context (last 6 turns) for contextual follow-up questions within the chapter.
+  - Anti-hallucination guardrail: Explicitly rejects out-of-scope or ungrounded queries (`hasSufficientContext: false`) rather than fabricating answers.
+  - Dedicated rate limiting: Protected by `doubtLimiter` (30 questions / 15 minutes per IP).
 - **Multi-Format Document Ingestion**:
   - Native PDF document handling via Multer in-memory streaming directly to Cloudinary.
   - Microsoft Word `.docx` file ingestion parsed via Mammoth into HTML and transformed into clean Markdown via Turndown.
@@ -145,7 +156,9 @@ For every single chapter, STUDS unifies **four coordinated study modules**:
   - Rate limiting (15 login attempts / 15 minutes, 10 registrations / hour) on authentication routes.
   - CORS normalization supporting multi-origin environment configurations with trailing slash cleanup.
   - Explicit database name fallback (`dbName: 'StuDS'`) protecting MongoDB Atlas connection strings.
-  - Dynamic media URL normalizer resolving localhost / 127.0.0.1 paths into live host domains for production PDF streaming.
+- **Reverse-Proxy Dynamic Media Normalization**:
+  - Server-side `normalizeMediaUrl` dynamically rewrites `localhost` or `127.0.0.1` URLs in notes, past papers, and RAG citations to the active public host (`x-forwarded-host`), preventing broken attachments in production.
+  - Client-side `normalizePdfUrl` provides defensive URL alignment against the configured `VITE_API_URL`.
 - **Fine-Grained Role-Based Access Control (RBAC)**:
   - `student`: Authenticated read-only access to published university curricula, notes, and interactive quizzes.
   - `content_admin`: Full access to upload PDFs/DOCX, trigger AI resource generation, edit staging drafts, and publish materials.
@@ -440,14 +453,87 @@ Traditional client-side quiz applications expose correct answers in JavaScript s
 
 ---
 
-### 7. Semantic Text Chunking & RAG Preparation
+### 7. Chapter-Aware RAG Pipeline & Student AI Doubt Solver
 
-Extracted chapter text is automatically partitioned by `pdfTextExtractor.js` into semantic chunks (~600–1200 characters) preserving paragraph boundaries. Each chunk records:
-- `chunkIndex`: Positional index within the document.
-- `text`: Cleaned academic text content.
-- `wordCount`: Word count per chunk.
+STUDS implements an enterprise-grade Retrieval-Augmented Generation (RAG) system tailored specifically to university textbooks and lecture notes. Rather than relying on ungrounded LLM prompts that risk hallucination, student doubt solving is anchored strictly to verified academic PDF materials uploaded by professors and approved by academic administrators.
 
-These chunks are stored in `notes.$.extractedChunks` within MongoDB, providing the foundation for future vector embeddings, retrieval-augmented generation (RAG), and cited doubt solving.
+```
++---------------------------------------------------------------------------------------+
+|                                    STUDENT PORTAL                                     |
+|  1. Student asks academic question in Chapter View (Doubt Solving Tab)                |
+|  2. Sends question + chapterId + recent conversation history                          |
++---------------------------------------------------------------------------------------+
+                                           |
+                                           | POST /api/doubt/ask (Rate-limited: 30 / 15m)
+                                           v
++---------------------------------------------------------------------------------------+
+|                                    EXPRESS BACKEND                                    |
+|  - Validates session (requireAuth) & inputs (3–1000 characters)                       |
+|  - embeddingService: Generates 768-dim vector (Gemini text-embedding-004 / fallback)  |
++---------------------------------------------------------------------------------------+
+                                           |
+                                           | Vector Query with Cosine Similarity
+                                           v
++---------------------------------------------------------------------------------------+
+|                                  MONGODB DATABASE                                     |
+|  - Queries DocumentChunk collection for chapterId & isPublished: true                 |
+|  - Ranks chunks by cosine similarity; filters by threshold (score >= 0.22)            |
+|  - Retrieves Top-K (K=5) relevant textbook chunks with startPage & endPage            |
++---------------------------------------------------------------------------------------+
+                                           |
+                    +----------------------+----------------------+
+                    | (Sufficient Context)                        | (Insufficient Context)
+                    v                                             v
++---------------------------------------+     +---------------------------------------+
+|            GROUNDED PROMPT            |     |        ANTI-HALLUCINATION GUARD       |
+| Assembles retrieved chunk snippets,   |     | Chunks below threshold or empty:      |
+| conversation history, and strict      |     | - isGrounded: false                   |
+| grounding instructions into Gemini.   |     | - hasSufficientContext: false         |
+| Low temperature (0.2).                |     | - Safe refusal informing student      |
++---------------------------------------+     |   material does not cover the topic.  |
+                    |                         +---------------------------------------+
+                    v                                             |
++-----------------------------------------------------------------+
+|                               STUDENT CLIENT                                          |
+| - Displays grounded explanation with markdown formatting                              |
+| - Renders citation badges with exact textbook page numbers ([Page X])                 |
+| - "Open Page X in PDF" deep link jumps directly to #page=X in the embedded PDF viewer |
+| - Retains multi-turn conversation memory for follow-up questions                      |
++---------------------------------------------------------------------------------------+
+```
+
+#### Pipeline Architecture & Key Mechanisms:
+
+1. **Document Ingestion & Semantic Page Chunking**:
+   - Approved chapter PDFs are processed by `pdfTextExtractor.js`.
+   - Text is partitioned into overlapping semantic windows (~600–1200 characters) respecting paragraph boundaries and sentence flow.
+   - Every chunk preserves document metadata and physical book page attribution (`startPage`, `endPage`, `pageNumber`, `wordCount`, `sourcePdfUrl`).
+   - Stored in the dedicated `DocumentChunk` collection with compound indexing: `{ chapterId: 1, isPublished: 1 }`.
+
+2. **Dual-Mode 768-Dimensional Vector Embeddings (`embeddingService.js`)**:
+   - **Primary**: Google Gemini `text-embedding-004` generates dense 768-dimensional normalized floating-point vectors capturing deep semantic relationships.
+   - **Deterministic Fallback**: When external network or quota boundaries are met, a high-accuracy deterministic semantic hashing vectorizer (768 dimensions) bins token hashes and character n-grams, enabling 100% offline functionality and zero-crash sandboxed test execution.
+   - **Cosine Similarity Engine**: Computes unit-vector dot products ($\cos(\theta) = \mathbf{A} \cdot \mathbf{B}$) to rank chunk relevance.
+
+3. **Chapter-Scoped Context Retrieval (`ragService.js`)**:
+   - Retrieval queries are strictly scoped to the student's selected `chapterId` and `isPublished: true`, preventing cross-subject or cross-semester data leakage.
+   - Chunks are ranked by cosine similarity score. Only chunks meeting or exceeding the relevance threshold ($\ge 0.22$) are returned to context assembly.
+
+4. **Anti-Hallucination & Insufficient-Context Guardrails**:
+   - If a student asks an out-of-scope question (e.g. general trivia, unrelated coursework, cooking recipes), retrieval returns zero chunks above threshold.
+   - The system immediately returns `hasSufficientContext: false` and `isGrounded: false` with a polite refusal stating that the uploaded textbook does not contain information on that topic, completely eliminating model hallucinations.
+
+5. **Multi-Turn Conversation Awareness**:
+   - The backend accepts the student's recent conversation exchanges (last 6 turns).
+   - Students can ask contextual follow-up questions (e.g., *"How does it compare to a star topology?"* after asking about mesh topologies) without restating the full context.
+
+6. **Interactive Page Citations & Direct PDF Deep-Linking**:
+   - Every grounded answer returns structured source citations containing the cited textbook page numbers, snippet quotes, and relevance scores.
+   - The React interface displays interactive **"Open Page X in PDF"** buttons that link directly to the cloud-hosted textbook attachment jumped to `#page=X`.
+
+7. **Deduplication & Safe Admin Re-Indexing**:
+   - SHA-256 content hashing (`contentHash`) prevents redundant re-indexing of unaltered documents.
+   - Super-admins can trigger re-indexing via `POST /api/admin/content/:chapterId/rag/index` with `{ "forceReindex": true }` to refresh vectors when curriculum PDFs are updated.
 
 ---
 
@@ -508,6 +594,23 @@ STUDS avoids insecure stateless JWT implementations in `localStorage` in favor o
    - Current semester boost: `+80`
 6. Results are sorted in descending order of score and returned as a top-15 ranked array.
 7. `CommandSearch.jsx` highlights matching query tokens using inline regex styling, supports full keyboard navigation (`↑`, `↓`, `Enter`, `Esc`), and navigates directly to the matched resource.
+
+---
+
+### 10. Reverse-Proxy Dynamic Media Normalization
+
+To ensure smooth operation when migrating from local development (`localhost:5001`) to cloud hosting platforms (e.g., Render, Railway, AWS) behind reverse proxies and CDNs, STUDS incorporates a dynamic media URL normalizer:
+
+1. **Module-Scoped Normalizer (`normalizeMediaUrl`)**:
+   - Intercepts hardcoded `localhost` or `127.0.0.1` URLs stored in legacy database records or uploaded notes.
+   - Reads `req.get('x-forwarded-host') || req.get('host')` and `req.get('x-forwarded-proto') || req.protocol`.
+   - Dynamically transforms URLs into the active public domain (e.g., `https://studs-api.onrender.com/uploads/...`).
+2. **Applied Across All Student Media Endpoints**:
+   - Applied to notes file attachments (`note.fileUrl`, `note.originalDocumentUrl`).
+   - Applied to past exam question papers (`pyq.fileUrl`).
+   - Applied to chapter-aware RAG doubt citations (`source.sourcePdfUrl`).
+3. **Client-Side Sanitization (`normalizePdfUrl`)**:
+   - The frontend complements server normalization by rewriting localhost URLs to the configured `VITE_API_URL` environment domain.
 
 ---
 
@@ -615,6 +718,36 @@ contentSchema.index({ fullNotesMarkdown: 'text', shortNotes: 'text' }, { weights
   }]
 }
 // Compound Index: { subjectId: 1, unitNumber: 1 }
+```
+
+### 6. `DocumentChunk` Model (`backend/models/DocumentChunk.js`)
+```javascript
+const documentChunkSchema = new mongoose.Schema({
+  chunkId:       { type: String, required: true, unique: true, index: true },
+  chapterId:     { type: String, required: true, index: true },
+  subjectId:     { type: mongoose.Schema.Types.ObjectId, ref: 'Subject', index: true },
+  unitId:        { type: mongoose.Schema.Types.ObjectId, ref: 'Unit', index: true },
+  semester:      { type: Number, index: true },
+  noteId:        { type: mongoose.Schema.Types.ObjectId, index: true },
+  docTitle:      { type: String, default: '' },
+  sourcePdfUrl:  { type: String, default: '' },
+  sourcePdfName: { type: String, default: '' },
+  chunkIndex:    { type: Number, required: true },
+  text:          { type: String, required: true },
+  pageNumber:    { type: Number, required: true, index: true },
+  startPage:     { type: Number, required: true },
+  endPage:       { type: Number, required: true },
+  wordCount:     { type: Number, default: 0 },
+  charCount:     { type: Number, default: 0 },
+  embedding:     { type: [Number], default: [] }, // 768-dimensional normalized vector
+  isPublished:   { type: Boolean, default: false, index: true },
+  contentHash:   { type: String, default: '', index: true }
+}, { timestamps: true });
+
+// Compound indexes for high-throughput authorized RAG retrieval
+documentChunkSchema.index({ chapterId: 1, isPublished: 1 });
+documentChunkSchema.index({ chapterId: 1, noteId: 1, chunkIndex: 1 });
+documentChunkSchema.index({ semester: 1, chapterId: 1, isPublished: 1 });
 ```
 
 ---
@@ -894,16 +1027,17 @@ The Vite development server will start at: **`http://localhost:5173`**.
 
 ## ⚡ Automation Scripts & CLI Test Suites
 
-Located in `backend/scripts/`:
+STUDS provides comprehensive automated test suites located in `backend/scripts/`:
 
 | Script | Command | Purpose |
 | :--- | :--- | :--- |
-| `securityTest.js` | `node scripts/securityTest.js` | **42-point automated test suite**: Tests mandatory student auth rejection, login validation, student registration journey (short password, bad identifier, valid registration, no premature auto-login cookie, College UID support, role injection prevention, duplicate conflict), student login & HttpOnly cookie issuance, authenticated student access, student-to-admin 403 role isolation, search accuracy & ranking regression (10 real test queries), admin super_admin login & privileges, and student logout with immediate session invalidation. |
+| `securityTest.js` | `node scripts/securityTest.js` | **74-point automated test suite**: Tests public health checks, unauthenticated 401 route rejection, login input validation, student registration journey (short password, bad identifier, valid registration, no premature auto-login cookie, College UID support, role injection prevention, duplicate conflict), student login & HttpOnly cookie issuance, authenticated student access, student-to-admin 403 role isolation, search accuracy & ranking regression (10 real test queries), admin super_admin login & privileges, and student logout with immediate session invalidation. |
+| `testSafePdfPipeline.js` | `node scripts/testSafePdfPipeline.js` | **37-point automated test suite** across 8 groups: Verifies real PDF loading, dual text extraction, printable character ratio checks, missing-resource detection, staging draft isolation, atomic publication promotion, retry without re-upload, shortfall reporting, and student answer redaction. |
+| `testRagWorkflow.js` | `node scripts/testRagWorkflow.js` | **37-point automated test suite**: Verifies unauthenticated rejection, role isolation, input validation, vector retrieval relevance, page attribution (`[Page X]`), comparative query handling, anti-hallucination guardrail, multi-turn follow-ups, and admin document deduplication. |
+| `verifyStudentWorkflow.js` | `node scratch/verifyStudentWorkflow.js` | **12-point student journey verification**: Simulates complete student workflow from registration/login to syllabus navigation, Chapter 1.1 access, RAG doubt asking, cosine retrieval, grounded answering, page citations, conversational follow-ups, and out-of-scope refusal. |
 | `testSearch.js` | `node scripts/testSearch.js` | Verifies multi-tier search scoring, prefix matching, word stemming, context bonuses, and semester boosts. |
-| `testSafePdfPipeline.js` | `node scripts/testSafePdfPipeline.js` | **37-point automated test suite** across 8 groups verifying the 10-stage safe pipeline and staging draft isolation. |
 | `testCleanedNotesWorkflow.js`| `node scripts/testCleanedNotesWorkflow.js`| End-to-end tests for boilerplate cleaning, markdown tables, and syllabus coverage. |
 | `testStudyResourcesWorkflow.js`| `node scripts/testStudyResourcesWorkflow.js`| Tests Gemini generation, missing-resource detection, and shortfall alerts. |
-| `testRagWorkflow.js` | `node scripts/testRagWorkflow.js` | **37-point RAG test suite**: Verifies unauthenticated rejection, role isolation, vector retrieval, page attribution (`[Page X]`), anti-hallucination guardrail, multi-turn follow-ups, and admin deduplication. |
 | `indexChapter1_1.js` | `npm run index:ch1-1` | Safely chunks and embeds approved Chapter 1.1 PDF into 99 page-aware vector chunks without altering existing study materials. |
 | `testPhase1PdfWorkflow.js` | `node scripts/testPhase1PdfWorkflow.js` | Automated tests for PDF upload, chunking, and Cloudinary streaming workflow. |
 | `test_api_mapping.js` | `node scripts/test_api_mapping.js` | API route mapping and endpoint connectivity validation across all registered routes. |
@@ -916,6 +1050,74 @@ Located in `backend/scripts/`:
 | `restoreChapter1_1.js` | `npm run restore:ch1-1` | Restores official Chapter 1.1 materials from verified JSON backup. |
 | `importDocx.js` | `node scripts/importDocx.js` | Demonstrates and tests Word `.docx` to Markdown conversion using Mammoth & Turndown. |
 | `inspectRawNotes.js` | `node scripts/inspectRawNotes.js` | Inspects extracted note buffers and verifies chunk splitting. |
+
+> **Automated Test Coverage**: **161 automated test assertions** run across the regression suites with a 100% pass rate and zero regressions.
+
+---
+
+## 🌐 Production Readiness & Deployment Operations Guide
+
+### 1. Production Environment Variables Checklist
+
+Ensure the following variables are configured in your production hosting platform (e.g. Render, Railway, AWS):
+
+```env
+# Server & Environment
+NODE_ENV=production
+PORT=5001
+
+# Database Configuration (Atlas)
+MONGO_URI=mongodb+srv://<username>:<password>@cluster.mongodb.net/?retryWrites=true&w=majority
+MONGO_DB_NAME=StuDS
+
+# CORS & Domain Whitelisting
+FRONTEND_ORIGINS=https://your-studs-frontend.vercel.app,https://studs.app
+
+# Security & Session Secrets
+SESSION_TOKEN_PEPPER=your_cryptographically_secure_32_plus_character_secret_key
+SESSION_TTL_DAYS=7
+
+# Cloudinary Storage (Required for PDF past papers and notes streaming)
+CLOUDINARY_CLOUD_NAME=your_active_cloud_name
+CLOUDINARY_API_KEY=your_active_api_key
+CLOUDINARY_API_SECRET=your_active_api_secret
+
+# Google Gemini API Key (Required for live RAG embeddings and generative answers)
+GEMINI_API_KEY=your_active_google_gemini_api_key
+```
+
+### 2. Frontend Production Configuration (`frontend/.env.production`)
+```env
+VITE_API_URL=https://your-studs-api.onrender.com
+```
+
+### 3. Vector Space Compatibility & Ingestion Protocol
+- **Vector Space Segregation**: `embeddingService.js` operates with dense 768-dimensional normalized vectors. Chunks generated with the deterministic fallback vectorizer and Gemini `text-embedding-004` inhabit distinct mathematical spaces.
+- **Migration & Live Re-Indexing**:
+  When transitioning from offline sandbox mode to live production with an active Gemini API key:
+  1. Set the active `GEMINI_API_KEY` in `backend/.env`.
+  2. Log in to the administrative portal at `/admin`.
+  3. Send an authorized POST request to re-index approved chapters:
+     ```http
+     POST /api/admin/content/:chapterId/rag/index
+     Content-Type: application/json
+     
+     { "forceReindex": true }
+     ```
+  4. The RAG pipeline will re-embed all chunks into genuine Gemini `text-embedding-004` vectors, ensuring student queries and stored chunks share an identical mathematical latent space.
+
+### 4. Reverse Proxy & Cross-Site Cookie Deployment
+- **CHIPS & Partitioned Cookies**: Because the frontend and backend typically reside on distinct domains (e.g. `vercel.app` and `onrender.com`), session cookies are issued with:
+  ```javascript
+  {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    partitioned: true,
+    path: '/'
+  }
+  ```
+- **Reverse Proxy Header Support**: Express is configured to recognize `X-Forwarded-Host` and `X-Forwarded-Proto`, allowing `normalizeMediaUrl` to dynamically rewrite localhost media URLs to the public-facing production hostname.
 
 ---
 

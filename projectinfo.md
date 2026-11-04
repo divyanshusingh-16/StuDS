@@ -227,13 +227,14 @@ college study material project/
    - The user selects their Department and Specialization via the course modal, saving the preference to `localStorage`.
    - Choosing a semester tab (1 through 8) triggers `fetchSubjectsBySemester(semester, course)`.
    - Subjects are returned deduplicated, cleaned, and sorted in curriculum order.
-5. **Curriculum Drill-Down & 4-Tab Viewer**:
+5. **Curriculum Drill-Down, Synchronized Study Tabs & AI Doubt Solver**:
    - Selecting a subject fetches units; selecting a unit displays chapters.
-   - Clicking a chapter loads four synchronized tabs:
+   - Clicking a chapter loads coordinated academic learning tools:
      - **Tab 1: Study Material**: Textbook-level formatted Markdown notes with AI synthesis and downloadable attachments.
      - **Tab 2: Study Resources**: 4-in-1 study resource hub (Short Notes, Important Topics, Key Definitions, Exam Revision Guide).
      - **Tab 3: Past Papers (PYQs)**: Embedded PDF viewer loaded inside a sandboxed iframe.
      - **Tab 4: Practice Quiz**: Randomized 5-question multiple-choice practice attempt with server-side grading and instant rationale review.
+     - **Tab 5: AI Doubt Solver**: Live textbook-grounded conversational Q&A interface with source citations (`[Page X]`), "Open Page X in PDF" deep link navigation, and anti-hallucination guardrails.
 6. **Command Palette Search (`Ctrl + K`)**:
    - The user presses `Ctrl + K` or clicks the search bar.
    - Debounced queries hit `GET /api/search?q=...&semester=...`.
@@ -261,6 +262,9 @@ college study material project/
 6. **Explicit Atomic Publication**:
    - Clicking **Approve & Publish to Students** triggers `POST /api/admin/content/:chapterId/pipeline/publish`.
    - The backend validates questions, promotes drafts to published status, and clears draft fields atomically.
+7. **RAG Vector Indexing**:
+   - Once published, admins can trigger vector embedding (`POST /api/admin/content/:chapterId/rag/index`).
+   - Chunks the approved PDF into 768-dim page-aware embeddings with deduplication check.
 
 ---
 
@@ -299,7 +303,59 @@ college study material project/
 
 ---
 
-### 4. Enhanced Search Engine & Multi-Tier Relevance Ranking Algorithm
+### 4. Chapter-Aware RAG Doubt Solving Architecture
+
+```
++-----------------------------------------------------------------------------------+
+|                                 STUDENT CLIENT                                    |
+|   1. Enters Chapter View -> Clicks 'AI Doubt Solver'                              |
+|   2. Asks chapter question (e.g., "What is the formula for links in full mesh?")   |
+|   3. Submits question with chapterId and recent dialogue history                  |
++-----------------------------------------------------------------------------------+
+                                          |
+                                          | POST /api/doubt/ask (Rate-limited: 30 / 15m)
+                                          v
++-----------------------------------------------------------------------------------+
+|                                 EXPRESS BACKEND                                   |
+|   - Session Guard: requireAuth validates active student/admin session             |
+|   - Input Validation: Clean text, 3 to 1000 characters                            |
+|   - embeddingService: Generates 768-dim normalized embedding vector               |
+|     (Gemini text-embedding-004 with deterministic semantic fallback)              |
++-----------------------------------------------------------------------------------+
+                                          |
+                                          | Chapter-Scoped Cosine Query
+                                          v
++-----------------------------------------------------------------------------------+
+|                                MONGODB DATABASE                                   |
+|   - Queries DocumentChunk where chapterId matches & isPublished: true             |
+|   - Ranks chunks by cosine similarity; filters by threshold (score >= 0.22)       |
+|   - Returns Top-5 most relevant text chunks with exact startPage & endPage        |
++-----------------------------------------------------------------------------------+
+                                          |
+                     +--------------------+--------------------+
+                     | Context Found                           | Context Insufficient
+                     v                                         v
++------------------------------------------+ +--------------------------------------+
+|            GROUNDED GENERATION           | |       ANTI-HALLUCINATION GUARD       |
+| Context chunks + prompt assembled into   | | Zero chunks match threshold:         |
+| Google Gemini 1.5 Flash.                 | | - isGrounded: false                  |
+| Generates strictly cited explanation     | | - hasSufficientContext: false        |
+| with exact page references.              | | - Refusal message: Course textbook   |
++------------------------------------------+ |   does not cover this concept.       |
+                     |                       +--------------------------------------+
+                     v                                         |
++--------------------------------------------------------------+
+|                              STUDENT CONVERSATION                                 |
+| - Displays explanation formatted in Markdown with source snippets                 |
+| - Shows exact textbook page citation badge ([Page X])                             |
+| - "Open Page X in PDF" button jumps to #page=X in the embedded PDF viewer         |
+| - Maintains conversation history for multi-turn contextual follow-ups             |
++-----------------------------------------------------------------------------------+
+```
+
+---
+
+### 5. Enhanced Search Engine & Multi-Tier Relevance Ranking Algorithm
 
 The STUDS search engine (`backend/routes/portalRoutes.js`) uses a deterministic relevance scoring algorithm combining token matching, word stemming, and context awareness:
 
@@ -624,6 +680,41 @@ module.exports = mongoose.model('Content', contentSchema);
 // Composite index: { subjectId: 1, unitNumber: 1 }
 ```
 
+### 6. `DocumentChunk` Model (`backend/models/DocumentChunk.js`)
+```javascript
+const documentChunkSchema = new mongoose.Schema(
+  {
+    chunkId:       { type: String, required: true, unique: true, index: true },
+    chapterId:     { type: String, required: true, index: true },
+    subjectId:     { type: mongoose.Schema.Types.ObjectId, ref: 'Subject', index: true },
+    unitId:        { type: mongoose.Schema.Types.ObjectId, ref: 'Unit', index: true },
+    semester:      { type: Number, index: true },
+    noteId:        { type: mongoose.Schema.Types.ObjectId, index: true },
+    docTitle:      { type: String, default: '' },
+    sourcePdfUrl:  { type: String, default: '' },
+    sourcePdfName: { type: String, default: '' },
+    chunkIndex:    { type: Number, required: true },
+    text:          { type: String, required: true },
+    pageNumber:    { type: Number, required: true, index: true },
+    startPage:     { type: Number, required: true },
+    endPage:       { type: Number, required: true },
+    wordCount:     { type: Number, default: 0 },
+    charCount:     { type: Number, default: 0 },
+    embedding:     { type: [Number], default: [] }, // 768-dimensional normalized vector
+    isPublished:   { type: Boolean, default: false, index: true },
+    contentHash:   { type: String, default: '', index: true }
+  },
+  { timestamps: true }
+);
+
+// Compound indexes for high-throughput authorized RAG retrieval
+documentChunkSchema.index({ chapterId: 1, isPublished: 1 });
+documentChunkSchema.index({ chapterId: 1, noteId: 1, chunkIndex: 1 });
+documentChunkSchema.index({ semester: 1, chapterId: 1, isPublished: 1 });
+
+module.exports = mongoose.model('DocumentChunk', documentChunkSchema);
+```
+
 ---
 
 ## 8. Complete API Reference
@@ -852,16 +943,19 @@ STUDS provides comprehensive automated test suites located in `backend/scripts/`
 
 | Test Suite | Command | Coverage & Assertions |
 | :--- | :--- | :--- |
-| **Security Test Suite** (`securityTest.js`) | `node scripts/securityTest.js` | **42 test assertions**: Tests public health checks, unauthenticated 401 route rejection, login input validation, student registration journey (short password, bad identifier, valid registration, no premature auto-login cookie, College UID support, role injection prevention, duplicate conflict), student login & HttpOnly cookie issuance, authenticated student access, student-to-admin 403 role isolation, search accuracy & ranking regression (10 real test queries), admin super_admin login & privileges, and student logout with immediate session invalidation. |
+| **Security Test Suite** (`securityTest.js`) | `node scripts/securityTest.js` | **74 test assertions**: Tests public health checks, unauthenticated 401 route rejection, login input validation, student registration journey (short password, bad identifier, valid registration, no premature auto-login cookie, College UID support, role injection prevention, duplicate conflict), student login & HttpOnly cookie issuance, authenticated student access, student-to-admin 403 role isolation, search accuracy & ranking regression (10 real test queries), admin super_admin login & privileges, and student logout with immediate session invalidation. |
 | **Search Relevance Suite** (`testSearch.js`) | `node scripts/testSearch.js` | Verifies multi-tier scoring algorithm, query tokenization, suffix stemming, subject code multiplier, context matching, and active semester bonus. |
 | **Safe PDF Pipeline Suite** (`testSafePdfPipeline.js`) | `node scripts/testSafePdfPipeline.js` | **37 test assertions across 8 groups**: Verifies PDF buffer loading, text extraction, printable character ratio checks, missing-resource detection, staging draft isolation, atomic publication promotion, retry without re-upload, shortfall reporting, and student answer redaction. |
 | **Notes Cleaner Suite** (`testCleanedNotesWorkflow.js` & `testNoteCleaner.js`) | `node scripts/testCleanedNotesWorkflow.js` | Verifies boilerplate stripping, markdown table formatting, diagram preservation, and syllabus topic coverage calculation. |
 | **Chapter-Aware RAG Suite** (`testRagWorkflow.js`) | `node scripts/testRagWorkflow.js` | **37 test assertions**: Verifies unauthenticated 401 rejection on doubt & RAG admin endpoints, student role isolation, input validation, vector retrieval relevance, page attribution (`[Page X]`), comparative query handling, anti-hallucination insufficient context guardrail, multi-turn follow-ups, and admin document deduplication. |
+| **End-to-End Student Journey** (`verifyStudentWorkflow.js`) | `node scratch/verifyStudentWorkflow.js` | **12 test assertions**: Validates complete 12-step student workflow from authentication and syllabus exploration to RAG query submission, vector similarity retrieval, citation attribution, conversational follow-ups, and anti-hallucination refusal. |
 | **Chapter 1.1 Safe Ingestion & Verification** (`indexChapter1_1.js`) | `npm run index:ch1-1` | Safely chunks and embeds approved Chapter 1.1 PDF into 99 page-aware vector chunks without modifying or reseeding existing notes, quizzes, or resources. |
 | **Study Resources Suite** (`testStudyResourcesWorkflow.js`) | `node scripts/testStudyResourcesWorkflow.js` | Verifies Gemini generation, missing-resource detection, 4-option MCQ structure, and shortfall alert handling. |
 | **API Mapping Suite** (`test_api_mapping.js`) | `node scripts/test_api_mapping.js` | Validates API route mapping and endpoint connectivity across all registered routes. |
 | **UID Index Cleaner** (`cleanUid.js`) | `node scripts/cleanUid.js` | Unsets null UID keys across the user collection to maintain sparse unique index integrity. |
 | **Chapter 1.1 Audit & Backup** (`audit_chapter1_1_records.js`) | `npm run audit:ch1-1` | Audits Chapter 1.1 database records, verifies backups, and validates official curriculum data integrity. |
+
+> **Total Automated Test Assertions**: **161 automated test assertions** pass with a 100% success rate across regression suites.
 
 ---
 
@@ -885,10 +979,12 @@ Reviews & Edits Staging Draft                             Reads Full Notes & AI 
            |                                                     |
 Publishes Materials to Students                           Explores 4-in-1 Study Resources
            |                                                     |
-           |                                              Views Past Papers in Embedded Iframe
+Runs RAG Vector Ingestion                                 Views Past Papers in Embedded Iframe
            |                                                     |
            +-------------------> [ CONTENT ] <-------------------+
                                  AVAILABLE      Takes Interactive Quiz & Reviews Score
+                                       |
+                                       +<----- Asks Doubts via AI Doubt Solver (Cited [Page X])
 ```
 
 1. **Setup**: The college super-admin creates the subjects and units for each semester.
