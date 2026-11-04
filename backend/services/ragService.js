@@ -14,7 +14,7 @@ const DocumentChunk = require('../models/DocumentChunk');
 const Content = require('../models/Content');
 const Subject = require('../models/Subject');
 const Unit = require('../models/Unit');
-const { generateEmbedding, cosineSimilarity } = require('./embeddingService');
+const { generateEmbedding, cosineSimilarity, isFallbackVector } = require('./embeddingService');
 const { extractTextFromPdf, createPageAwareSemanticChunks } = require('./pdfTextExtractor');
 
 let genAI = null;
@@ -46,7 +46,8 @@ async function indexChapterDocument({
   docTitle = '',
   sourcePdfUrl = '',
   sourcePdfName = '',
-  forceReindex = false
+  forceReindex = false,
+  strict = false
 }) {
   if (!chapterId) {
     throw new Error('chapterId is required for RAG document indexing.');
@@ -130,11 +131,22 @@ async function indexChapterDocument({
     };
   }
 
-  // 5. Generate embeddings for all chunks
+  // 5. Generate embeddings for all chunks with strict failure protection
   const chunkDocs = [];
+  const isStrict = strict || process.env.STRICT_INDEXING === 'true';
+
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
-    const embedding = await generateEmbedding(chunk.text);
+    let embedding;
+    try {
+      embedding = await generateEmbedding(chunk.text, { strict: isStrict });
+    } catch (embErr) {
+      console.error(`[RAG Indexing] Embedding generation failed for chunk ${chunk.chunkIndex}:`, embErr.message);
+      return {
+        success: false,
+        error: `Embedding generation failed: ${embErr.message}. Indexing aborted to prevent saving incompatible vectors.`
+      };
+    }
     const chunkId = `${chapterId}_${noteId || 'doc'}_${chunk.chunkIndex}`;
 
     chunkDocs.push({
@@ -240,6 +252,14 @@ async function retrieveRelevantChunks({
 
   if (!candidateChunks || candidateChunks.length === 0) {
     return { chunks: [], count: 0, query };
+  }
+
+  // Vector space compatibility check
+  const sample = candidateChunks[0];
+  const chunkIsFallback = isFallbackVector(sample?.embedding, sample?.text);
+  const queryIsFallback = isFallbackVector(queryEmbedding, query);
+  if (chunkIsFallback !== queryIsFallback) {
+    console.warn(`[RAG Compatibility Alert] Vector space mismatch! Stored chunks are ${chunkIsFallback ? 'fallback' : 'Gemini'} but query vector is ${queryIsFallback ? 'fallback' : 'Gemini'}.`);
   }
 
   // Calculate similarity and rank
