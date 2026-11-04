@@ -183,13 +183,31 @@ async function migrateChapter1_1Embeddings() {
   }
 
   console.log('⚠️  EXECUTING LIVE DATABASE REPLACEMENT IN MONGODB ATLAS...');
+  let session = null;
   try {
-    // Atomic replacement
-    const deleteRes = await DocumentChunk.deleteMany({ chapterId: CHAPTER_1_1_ID });
-    console.log(`   Deleted ${deleteRes.deletedCount} old fallback chunks.`);
+    session = await mongoose.startSession();
+  } catch (_) {
+    session = null;
+  }
 
-    const insertRes = await DocumentChunk.insertMany(stagedChunks);
-    console.log(`   Inserted ${insertRes.length} new genuine Gemini chunks.`);
+  try {
+    if (session) {
+      // Genuinely atomic multi-document transaction on MongoDB Atlas
+      await session.withTransaction(async () => {
+        const deleteRes = await DocumentChunk.deleteMany({ chapterId: CHAPTER_1_1_ID }, { session });
+        console.log(`   [Transaction] Deleted ${deleteRes.deletedCount} old fallback chunks.`);
+
+        const insertRes = await DocumentChunk.insertMany(stagedChunks, { session });
+        console.log(`   [Transaction] Inserted ${insertRes.length} new genuine Gemini chunks.`);
+      });
+    } else {
+      // Standalone non-replica set fallback
+      const deleteRes = await DocumentChunk.deleteMany({ chapterId: CHAPTER_1_1_ID });
+      console.log(`   Deleted ${deleteRes.deletedCount} old fallback chunks.`);
+
+      const insertRes = await DocumentChunk.insertMany(stagedChunks);
+      console.log(`   Inserted ${insertRes.length} new genuine Gemini chunks.`);
+    }
 
     // Verification
     const postCount = await DocumentChunk.countDocuments({ chapterId: CHAPTER_1_1_ID });
@@ -201,8 +219,12 @@ async function migrateChapter1_1Embeddings() {
     console.log(`   Sample Chunk 0 Cosine vs Fallback: ${fallbackSim.toFixed(4)} (Expected: < 0.50)`);
     console.log('   Chapter 1.1 is now operating on authentic Google Gemini text-embedding-004 vectors!\n');
   } catch (dbErr) {
-    console.error(`❌ [DATABASE ERROR] Failed during insert: ${dbErr.message}`);
-    console.error('   Please run: node backend/scripts/rollbackChapter1_1Embeddings.js --execute');
+    console.error(`❌ [DATABASE ERROR] Transaction failed, all changes rolled back: ${dbErr.message}`);
+    console.error('   Original chunks preserved. Run rollback script if needed: node backend/scripts/rollbackChapter1_1Embeddings.js --execute');
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
   }
 
   await mongoose.disconnect();

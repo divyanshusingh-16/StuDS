@@ -48,6 +48,13 @@ async function rollbackChapter1_1Embeddings() {
   console.log(`✅ Loaded backup file: ${backupFile}`);
   console.log(`   Found ${chunksBackup.length} chunks ready for restoration.`);
 
+  // Isolation verification: ensure backup belongs strictly to target chapter
+  const foreignChapterChunks = chunksBackup.filter(c => c.chapterId !== CHAPTER_1_1_ID);
+  if (foreignChapterChunks.length > 0) {
+    console.error(`❌ [SAFETY VIOLATION] Backup contains ${foreignChapterChunks.length} chunks for a different chapterId! Rollback aborted.`);
+    process.exit(1);
+  }
+
   if (!isExecute) {
     console.log('\nℹ️  AUDIT / DRY-RUN COMPLETE. Database was NOT modified.');
     console.log('   To restore these chunks to MongoDB Atlas, run:');
@@ -58,24 +65,44 @@ async function rollbackChapter1_1Embeddings() {
   console.log('\nConnecting to MongoDB Atlas...');
   await mongoose.connect(process.env.MONGO_URI, { dbName: process.env.MONGO_DB_NAME || 'StuDS' });
 
-  console.log('Restoring backed-up chunks to MongoDB...');
+  console.log('Restoring backed-up chunks to MongoDB with transaction protection...');
+  let session = null;
   try {
-    const deleteRes = await DocumentChunk.deleteMany({ chapterId: CHAPTER_1_1_ID });
-    console.log(`Deleted ${deleteRes.deletedCount} existing chunks.`);
+    session = await mongoose.startSession();
+  } catch (_) {
+    session = null;
+  }
 
-    // Clean MongoDB _id and __v before re-inserting to prevent duplicate key errors
+  try {
     const sanitizedChunks = chunksBackup.map(c => {
       const { _id, __v, ...rest } = c;
       return rest;
     });
 
-    const insertRes = await DocumentChunk.insertMany(sanitizedChunks);
-    console.log(`✅ Successfully restored ${insertRes.length} chunks from backup.`);
+    if (session) {
+      await session.withTransaction(async () => {
+        const deleteRes = await DocumentChunk.deleteMany({ chapterId: CHAPTER_1_1_ID }, { session });
+        console.log(`   [Transaction] Deleted ${deleteRes.deletedCount} existing chunks.`);
+
+        const insertRes = await DocumentChunk.insertMany(sanitizedChunks, { session });
+        console.log(`   [Transaction] Restored ${insertRes.length} original chunks from backup.`);
+      });
+    } else {
+      const deleteRes = await DocumentChunk.deleteMany({ chapterId: CHAPTER_1_1_ID });
+      console.log(`   Deleted ${deleteRes.deletedCount} existing chunks.`);
+
+      const insertRes = await DocumentChunk.insertMany(sanitizedChunks);
+      console.log(`   Restored ${insertRes.length} original chunks from backup.`);
+    }
 
     const count = await DocumentChunk.countDocuments({ chapterId: CHAPTER_1_1_ID });
-    console.log(`Total verified chunks in database: ${count}\n`);
+    console.log(`✅ [ROLLBACK COMPLETE] Total verified chunks in database: ${count}\n`);
   } catch (dbErr) {
-    console.error(`❌ [DATABASE ERROR] Rollback failed: ${dbErr.message}`);
+    console.error(`❌ [DATABASE ERROR] Rollback transaction failed: ${dbErr.message}`);
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
   }
 
   await mongoose.disconnect();
