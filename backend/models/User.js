@@ -44,7 +44,10 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.index({ email: 1 }, { unique: true });
-userSchema.index({ uid: 1 }, { unique: true, sparse: true });
+userSchema.index(
+  { uid: 1 },
+  { unique: true, partialFilterExpression: { uid: { $type: 'string' } } }
+);
 
 userSchema.methods.toSafeJSON = function toSafeJSON() {
   return {

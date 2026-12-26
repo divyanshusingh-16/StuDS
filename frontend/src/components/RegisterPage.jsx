@@ -78,10 +78,12 @@ export default function RegisterPage() {
       });
     } catch (err) {
       const msg = err.message || 'Registration failed';
-      if (msg.includes('409') || msg.toLowerCase().includes('already exists')) {
+      if (err.status === 409 || msg.includes('409') || msg.toLowerCase().includes('already exists')) {
         setErrorMessage('An account with this college UID or email already exists. Please sign in instead.');
-      } else if (msg.includes('429') || msg.toLowerCase().includes('too many')) {
+      } else if (err.status === 429 || msg.includes('429') || msg.toLowerCase().includes('too many')) {
         setErrorMessage('Too many registration requests. Please wait a moment before trying again.');
+      } else if (msg.includes('Failed to fetch') || msg.toLowerCase().includes('network')) {
+        setErrorMessage('Cannot reach the server. Please check your internet connection.');
       } else {
         setErrorMessage(msg);
       }

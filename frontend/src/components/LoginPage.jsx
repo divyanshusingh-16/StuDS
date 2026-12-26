@@ -52,12 +52,16 @@ export default function LoginPage({ onLoginSuccess }) {
       navigate(redirectTarget, { replace: true });
     } catch (err) {
       const msg = err.message || 'Login failed';
-      if (msg.includes('429') || msg.toLowerCase().includes('too many')) {
+      if (err.status === 429 || msg.includes('429') || msg.toLowerCase().includes('too many')) {
         setErrorMessage('Too many sign-in attempts. Please wait a few minutes before trying again.');
       } else if (msg.includes('Failed to fetch') || msg.toLowerCase().includes('network')) {
         setErrorMessage('Cannot reach the server. Please check your internet connection.');
-      } else {
+      } else if (err.status >= 500) {
+        setErrorMessage(msg);
+      } else if (err.status === 400 || err.status === 401) {
         setErrorMessage('Invalid username/UID or password. Please try again.');
+      } else {
+        setErrorMessage(msg);
       }
     } finally {
       setIsLoading(false);

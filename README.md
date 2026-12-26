@@ -512,11 +512,13 @@ STUDS implements an enterprise-grade Retrieval-Augmented Generation (RAG) system
 
 2. **Dual-Mode 768-Dimensional Vector Embeddings (`embeddingService.js`)**:
    - **Primary**: Google Gemini `text-embedding-004` generates dense 768-dimensional normalized floating-point vectors capturing deep semantic relationships.
-   - **Deterministic Fallback**: When external network or quota boundaries are met, a high-accuracy deterministic semantic hashing vectorizer (768 dimensions) bins token hashes and character n-grams, enabling 100% offline functionality and zero-crash sandboxed test execution.
-   - **Cosine Similarity Engine**: Computes unit-vector dot products ($\cos(\theta) = \mathbf{A} \cdot \mathbf{B}$) to rank chunk relevance.
+   - **Deterministic Fallback**: When external network or quota boundaries are met in local/offline environments, a high-accuracy deterministic semantic hashing vectorizer (768 dimensions) bins token hashes and character n-grams, enabling 100% offline functionality and zero-crash sandboxed test execution.
+   - **Strict Production Guard (`STRICT_EMBEDDING` / `STRICT_INDEXING`)**: Setting `STRICT_EMBEDDING=true`, `STRICT_INDEXING=true`, or passing `{ strict: true }` prohibits silent fallback—any Gemini embedding failure throws immediately and aborts indexing to prevent saving incompatible vectors.
+   - **Diagnostics & Cosine Similarity Engine**: Exposes `isFallbackVector()` and `getVectorizerInfo()` for provider verification, and computes unit-vector dot products ($\cos(\theta) = \mathbf{A} \cdot \mathbf{B}$) to rank chunk relevance.
 
 3. **Chapter-Scoped Context Retrieval (`ragService.js`)**:
    - Retrieval queries are strictly scoped to the student's selected `chapterId` and `isPublished: true`, preventing cross-subject or cross-semester data leakage.
+   - **Vector Space Compatibility Check**: Before scoring, `retrieveRelevantChunks` compares `isFallbackVector` on stored chunks vs. the query embedding and logs a `[RAG Compatibility Alert]` if a provider mismatch is detected.
    - Chunks are ranked by cosine similarity score. Only chunks meeting or exceeding the relevance threshold ($\ge 0.22$) are returned to context assembly.
 
 4. **Anti-Hallucination & Insufficient-Context Guardrails**:
@@ -628,7 +630,10 @@ const userSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 userSchema.index({ email: 1 }, { unique: true });
-userSchema.index({ uid: 1 }, { unique: true, sparse: true }); // Sparse allows null for non-UID users
+userSchema.index(
+  { uid: 1 },
+  { unique: true, partialFilterExpression: { uid: { $type: 'string' } } } // Partial index avoids uid: null collisions
+);
 
 userSchema.methods.toSafeJSON = function toSafeJSON() {
   return {
@@ -862,11 +867,11 @@ college study material project/
 │   ├── services/
 │   │   ├── aiService.js                # Google Gemini 1.5 Flash 5-point summarization logic
 │   │   ├── curatedCurriculum.js        # Verified curriculum package for Computer Networks Ch 1.1
-│   │   ├── embeddingService.js         # Gemini text-embedding-004 & deterministic semantic fallback
+│   │   ├── embeddingService.js         # Gemini text-embedding-004, strict guard & fallback diagnostics
 │   │   ├── noteCleanerService.js       # Notes cleaner & syllabus coverage verification
 │   │   ├── pdfTextExtractor.js         # Dual extraction, page citations & overlapping semantic chunking
 │   │   ├── pipelineService.js          # 10-stage safe PDF-to-AI pipeline orchestration
-│   │   ├── ragService.js               # Chapter-aware RAG vector search, retrieval & doubt answering
+│   │   ├── ragService.js               # Chapter-aware RAG vector search, vector compatibility & doubt AI
 │   │   └── studyResourcesService.js    # Grounded Gemini generation, shortfall reporting, MCQ check
 │   └── scripts/
 │       ├── audit_chapter1_1_records.js # Curriculum data consistency and audit verification tool
@@ -875,7 +880,9 @@ college study material project/
 │       ├── importDocx.js               # Utility script to test Mammoth DOCX to Markdown conversion
 │       ├── indexChapter1_1.js          # Safe RAG ingestion script for Computer Networks Chapter 1.1
 │       ├── inspectRawNotes.js          # CLI tool to inspect extracted note buffers and chunks
+│       ├── migrateChapter1_1Embeddings.js # Atomic ACID RAG migration script (dry-run / --execute)
 │       ├── restoreChapter1_1.js        # Recovery script for Chapter 1.1 official records
+│       ├── rollbackChapter1_1Embeddings.js # Atomic ACID RAG rollback utility from JSON backup
 │       ├── securityTest.js             # 42-point automated security & regression testing suite
 │       ├── seed.js                     # Database seeding script for sample curricula
 │       ├── syncSem5.js                 # Semester 5 subject synchronization utility
@@ -1039,6 +1046,8 @@ STUDS provides comprehensive automated test suites located in `backend/scripts/`
 | `testCleanedNotesWorkflow.js`| `node scripts/testCleanedNotesWorkflow.js`| End-to-end tests for boilerplate cleaning, markdown tables, and syllabus coverage. |
 | `testStudyResourcesWorkflow.js`| `node scripts/testStudyResourcesWorkflow.js`| Tests Gemini generation, missing-resource detection, and shortfall alerts. |
 | `indexChapter1_1.js` | `npm run index:ch1-1` | Safely chunks and embeds approved Chapter 1.1 PDF into 99 page-aware vector chunks without altering existing study materials. |
+| `migrateChapter1_1Embeddings.js` | `node scripts/migrateChapter1_1Embeddings.js [--execute]` | Migrates Chapter 1.1 `DocumentChunk` vectors to genuine Gemini `text-embedding-004` embeddings. Defaults to safe dry-run/preflight; `--execute` creates a JSON backup in `backend/backups/`, validates all 768-dim vectors in memory, and swaps records inside an atomic MongoDB ACID transaction. |
+| `rollbackChapter1_1Embeddings.js` | `node scripts/rollbackChapter1_1Embeddings.js [--execute]` | Restores Chapter 1.1 `DocumentChunk` records from `backend/backups/chunks_backup_Chapter1_1_latest.json` with chapter-boundary isolation and atomic MongoDB ACID transaction protection (dry-run by default). |
 | `testPhase1PdfWorkflow.js` | `node scripts/testPhase1PdfWorkflow.js` | Automated tests for PDF upload, chunking, and Cloudinary streaming workflow. |
 | `test_api_mapping.js` | `node scripts/test_api_mapping.js` | API route mapping and endpoint connectivity validation across all registered routes. |
 | `createSuperAdmin.js` | `npm run create:super-admin` | Creates the primary administrative user account safely using environment credentials. |
@@ -1088,23 +1097,32 @@ GEMINI_API_KEY=your_active_google_gemini_api_key
 
 ### 2. Frontend Production Configuration (`frontend/.env.production`)
 ```env
-VITE_API_URL=https://your-studs-api.onrender.com
+VITE_API_URL=https://your-studs-api.onrender.com/api
 ```
+*(Note: `frontend/src/services/api.js` automatically normalizes `VITE_API_URL` and appends `/api` if omitted, and attaches HTTP status codes and cold-start fallback messages for clean error propagation in `LoginPage.jsx` and `RegisterPage.jsx`.)*
 
 ### 3. Vector Space Compatibility & Ingestion Protocol
-- **Vector Space Segregation**: `embeddingService.js` operates with dense 768-dimensional normalized vectors. Chunks generated with the deterministic fallback vectorizer and Gemini `text-embedding-004` inhabit distinct mathematical spaces.
+- **Vector Space Segregation**: `embeddingService.js` operates with dense 768-dimensional normalized vectors. Chunks generated with the deterministic fallback vectorizer and Gemini `text-embedding-004` inhabit distinct mathematical spaces. Runtime retrieval (`retrieveRelevantChunks`) checks `isFallbackVector()` on both stored chunks and query vectors and emits a compatibility warning if they diverge.
+- **Strict Production Mode**: Set `STRICT_EMBEDDING=true` and `STRICT_INDEXING=true` in production environments so any Gemini `text-embedding-004` failure throws an error and aborts indexing rather than silently saving fallback vectors.
 - **Migration & Live Re-Indexing**:
   When transitioning from offline sandbox mode to live production with an active Gemini API key:
   1. Set the active `GEMINI_API_KEY` in `backend/.env`.
-  2. Log in to the administrative portal at `/admin`.
-  3. Send an authorized POST request to re-index approved chapters:
+  2. Run the safe preflight & dry-run audit for Chapter 1.1:
+     ```bash
+     node backend/scripts/migrateChapter1_1Embeddings.js
+     ```
+  3. Execute the atomic ACID migration (backs up all chunks to `backend/backups/`, validates all 768-dim Gemini vectors in memory, and replaces records inside a MongoDB `session.withTransaction`):
+     ```bash
+     node backend/scripts/migrateChapter1_1Embeddings.js --execute
+     ```
+     *(If needed, `node backend/scripts/rollbackChapter1_1Embeddings.js --execute` atomically restores the pre-migration backup.)*
+  4. Alternatively, log in to `/admin` and trigger re-indexing for any approved chapter via:
      ```http
      POST /api/admin/content/:chapterId/rag/index
      Content-Type: application/json
      
      { "forceReindex": true }
      ```
-  4. The RAG pipeline will re-embed all chunks into genuine Gemini `text-embedding-004` vectors, ensuring student queries and stored chunks share an identical mathematical latent space.
 
 ### 4. Reverse Proxy & Cross-Site Cookie Deployment
 - **CHIPS & Partitioned Cookies**: Because the frontend and backend typically reside on distinct domains (e.g. `vercel.app` and `onrender.com`), session cookies are issued with:
@@ -1134,8 +1152,9 @@ VITE_API_URL=https://your-studs-api.onrender.com
 9. **Automated Session Eviction (TTL Index)**: MongoDB TTL indexes clean up expired session documents automatically without requiring cron jobs.
 10. **Timing Attack Protection**: Password verification uses constant-time bcrypt checks against a dummy hash when emails do not exist, preventing email enumeration.
 11. **Brute-Force Rate Limiting**: The login route is restricted to 15 requests per 15-minute window; registration is restricted to 10 accounts per hour per IP.
-12. **Strict Origin Enforcement & CORS Normalization**: Cross-Origin requests are restricted to explicitly allowed origins defined in `FRONTEND_ORIGINS`, with trailing slash normalization.
-13. **Explicit Database Targeting**: Connection strings default explicitly to `dbName: 'StuDS'`, preventing Atlas URIs from misrouting to unintended databases.
+12. **Strict Origin Enforcement & Production Fail-Fast CORS**: Cross-Origin requests are restricted to explicitly allowed origins defined in `FRONTEND_ORIGINS` (or `FRONTEND_URL`), with trailing slash normalization, HTTP 403 rejection on unauthorized origins, and no localhost fallback when `NODE_ENV=production`.
+13. **Partial Unique UID Index & Duplicate-Key Safety**: `User.js` enforces uniqueness on string `uid` values via `partialFilterExpression: { uid: { $type: 'string' } }` to prevent `uid: null` collisions, and `POST /api/auth/register` maps `E11000` errors cleanly to HTTP `409 Conflict`.
+14. **Explicit Database Targeting**: Connection strings default explicitly to `dbName: 'StuDS'`, preventing Atlas URIs from misrouting to unintended databases.
 
 ---
 

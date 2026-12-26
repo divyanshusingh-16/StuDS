@@ -1,4 +1,5 @@
-const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5001/api';
+const rawBaseUrl = (import.meta.env.VITE_API_URL || 'http://localhost:5001/api').trim().replace(/\/+$/, '');
+const BASE_URL = rawBaseUrl.endsWith('/api') ? rawBaseUrl : `${rawBaseUrl}/api`;
 
 export const normalizePdfUrl = (url) => {
   if (!url || typeof url !== 'string') return '';
@@ -194,7 +195,14 @@ export const registerStudent = async (email, password) => {
     body: JSON.stringify({ email, password }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Registration failed');
+  if (!res.ok) {
+    const fallback = res.status >= 502
+      ? 'Server is waking up or temporarily unavailable. Please try again in a moment.'
+      : `Registration failed (HTTP ${res.status})`;
+    const err = new Error(data.error || fallback);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 };
 
@@ -206,7 +214,14 @@ export const loginStudent = async (email, password) => {
     body: JSON.stringify({ email, password }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || 'Login failed');
+  if (!res.ok) {
+    const fallback = res.status >= 502
+      ? 'Server is waking up or temporarily unavailable. Please try again in a moment.'
+      : `Login failed (HTTP ${res.status})`;
+    const err = new Error(data.error || fallback);
+    err.status = res.status;
+    throw err;
+  }
   return data;
 };
 

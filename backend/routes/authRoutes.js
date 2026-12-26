@@ -116,6 +116,9 @@ router.post('/register', registerLimiter, async (req, res, next) => {
       user: user.toSafeJSON(),
     });
   } catch (error) {
+    if (error?.code === 11000) {
+      return res.status(409).json({ error: 'An account with this college UID or email already exists.' });
+    }
     return next(error);
   }
 });

@@ -122,11 +122,11 @@ college study material project/
 │   ├── services/
 │   │   ├── aiService.js                # Google Gemini 1.5 Flash 5-point chapter summarization
 │   │   ├── curatedCurriculum.js        # Verified curriculum package for Computer Networks Ch 1.1
-│   │   ├── embeddingService.js         # Gemini text-embedding-004 & deterministic semantic fallback
+│   │   ├── embeddingService.js         # Gemini text-embedding-004, strict guard & fallback diagnostics
 │   │   ├── noteCleanerService.js       # Cleans PDF notes, formats Markdown, checks syllabus coverage
 │   │   ├── pdfTextExtractor.js         # Dual extraction (pdf-parse / Gemini OCR), page citations & overlapping chunks
 │   │   ├── pipelineService.js          # 10-stage safe PDF-to-AI pipeline orchestration
-│   │   ├── ragService.js               # Chapter-aware RAG vector search, retrieval & doubt answering
+│   │   ├── ragService.js               # Chapter-aware RAG vector search, vector compatibility & doubt AI
 │   │   └── studyResourcesService.js    # Grounded Gemini generation, shortfall reporting, MCQ check
 │   └── scripts/
 │       ├── audit_chapter1_1_records.js # Database consistency and audit verification utility
@@ -135,7 +135,9 @@ college study material project/
 │       ├── importDocx.js               # Utility script to test Mammoth DOCX to Markdown conversion
 │       ├── indexChapter1_1.js          # Safe RAG ingestion script for Computer Networks Chapter 1.1
 │       ├── inspectRawNotes.js          # CLI script to inspect raw text extraction buffers
+│       ├── migrateChapter1_1Embeddings.js # Atomic ACID RAG migration script (dry-run / --execute)
 │       ├── restoreChapter1_1.js        # Recovery script restoring Chapter 1.1 records from backup
+│       ├── rollbackChapter1_1Embeddings.js # Atomic ACID RAG rollback utility from JSON backup
 │       ├── securityTest.js             # 42-point automated security & regression verification test suite
 │       ├── seed.js                     # Database seeding script for sample university curricula
 │       ├── syncSem5.js                 # Semester 5 subject synchronization utility
@@ -181,7 +183,7 @@ college study material project/
 - **`frontend/src/App.jsx`**: Houses the student portal, client routing, and mandatory authentication gating. If `currentStudent` is null, automatically redirects visitors to `/login` while storing `state: { from: location }`. Features the student profile menu in the header, semester navigation, subject/unit accordions, 4-tab content viewer, and light/dark theme toggle.
 - **`frontend/src/components/CommandSearch.jsx`**: Quick-search command palette accessible via `Ctrl+K`. Features real-time regex highlighting of query tokens, 200ms debouncing, keyboard navigation (`↑`, `↓`, `Enter`, `Esc`), and type badges (`subject`, `unit`, `chapter`, `resource`).
 - **`frontend/src/components/AdminDashboard.jsx`**: Administrative workspace with a 6-tier cascading selector, document upload studio, text extraction, note cleaning, Safe AI resource generation, staging draft review, and atomic publication.
-- **`frontend/src/services/api.js`**: Centralized API abstraction layer configured with `credentials: 'include'`. Houses methods for student authentication (`loginStudent`, `registerStudent`, `getCurrentUser`, `logoutStudent`), portal data querying, and admin operations.
+- **`frontend/src/services/api.js`**: Centralized API abstraction layer configured with `credentials: 'include'`. Automatically normalizes `VITE_API_URL` (appending `/api` if omitted), attaches HTTP status codes and cold-start (`>= 502`) fallback messages on errors, and houses methods for student authentication (`loginStudent`, `registerStudent`, `getCurrentUser`, `logoutStudent`), portal data querying, and admin operations.
 
 ### Backend Routing & Middleware
 - **`backend/routes/portalRoutes.js`**: Enforces `router.use(requireAuth)` across all endpoints. Serves subjects, units, published chapter content (redacting draft staging and quiz answers), and powers the multi-tier search engine with word stemming and active semester boosts.
@@ -197,8 +199,10 @@ college study material project/
 - **`backend/services/studyResourcesService.js`**: Prompts Gemini 2.0 / 1.5 Flash at low temperature (`0.2`), validates 4-option MCQs, and reports factual shortfalls instead of hallucinating.
 - **`backend/services/noteCleanerService.js`**: Cleans headers/footers, converts text into Markdown tables, preserves network ASCII diagrams, and checks syllabus coverage.
 - **`backend/services/curatedCurriculum.js`**: Verified domain package for Semester 5 Computer Networks (Unit 1, Chapter 1.1) containing verified MCQs, notes, and definitions.
-- **`backend/services/embeddingService.js`**: Generates 768-dimensional vector embeddings using Google Gemini `text-embedding-004`. Falls back to a deterministic semantic hashing algorithm when the API is unavailable.
-- **`backend/services/ragService.js`**: Chapter-aware Retrieval-Augmented Generation (RAG) service. Performs cosine-similarity vector search over `DocumentChunk` collection, retrieves top-K chunks with page citations (`[Page X]`), and feeds verified context to Gemini for grounded doubt answering. Rejects out-of-scope questions with an insufficient-context status.
+- **`backend/services/embeddingService.js`**: Generates 768-dimensional vector embeddings using Google Gemini `text-embedding-004`, with a deterministic semantic hashing fallback for offline/test environments. Supports strict mode (`STRICT_EMBEDDING=true` or `{ strict: true }`) to prohibit silent fallback in production, and provides `isFallbackVector()` and `getVectorizerInfo()` diagnostics.
+- **`backend/services/ragService.js`**: Chapter-aware Retrieval-Augmented Generation (RAG) service. Performs cosine-similarity vector search over `DocumentChunk` collection, enforces strict indexing failure protection (`STRICT_INDEXING=true`), checks query-vs-chunk vector space compatibility via `isFallbackVector()`, retrieves top-K chunks with page citations (`[Page X]`), and feeds verified context to Gemini for grounded doubt answering. Rejects out-of-scope questions with an insufficient-context status.
+- **`backend/scripts/migrateChapter1_1Embeddings.js`**: Safe migration utility for transitioning Chapter 1.1 chunks from deterministic fallback vectors to genuine Gemini `text-embedding-004` embeddings. Defaults to dry-run preflight mode; `--execute` saves a JSON backup in `backend/backups/`, pre-computes and validates all 768-dim vectors in memory, and swaps records inside a MongoDB ACID transaction (`session.withTransaction`).
+- **`backend/scripts/rollbackChapter1_1Embeddings.js`**: Safe rollback utility that validates chapter-boundary isolation and restores Chapter 1.1 chunks from `backend/backups/chunks_backup_Chapter1_1_latest.json` inside an atomic MongoDB ACID transaction (dry-run by default; `--execute` applies changes).
 - **`backend/scripts/securityTest.js`**: Automated 42-point security and regression test suite verifying health checks, mandatory student auth, student registration journey, role spoofing prevention, College UID login, student-to-admin isolation, and search ranking regression.
 - **`backend/scripts/testSearch.js`**: Search ranking unit test runner testing query normalization, suffix stemming, and score thresholds.
 - **`backend/scripts/testRagWorkflow.js`**: 37-point automated verification for the chapter-aware RAG system — covers unauthenticated rejection, role isolation, input validation, vector retrieval relevance, page attribution, anti-hallucination guardrail, multi-turn follow-ups, and admin deduplication.
@@ -793,8 +797,8 @@ module.exports = mongoose.model('DocumentChunk', documentChunkSchema);
 1. **Mandatory Authentication & Server-Enforced Role Lock**:
    - The student portal rejects unauthenticated data access.
    - Self-registration strictly binds the user to `role: 'student'`. Client-supplied role fields are discarded.
-2. **Institutional College UID with Sparse Unique Indexing**:
-   - `User.js` indexes `uid` with `{ unique: true, sparse: true }`.
+2. **Institutional College UID with Partial Unique Indexing**:
+   - `User.js` indexes `uid` with `{ unique: true, partialFilterExpression: { uid: { $type: 'string' } } }`, preventing `E11000` collisions on legacy `uid: null` records, while `POST /api/auth/register` cleanly maps any duplicate-key race (`E11000`) to HTTP `409 Conflict`.
    - Students can register and sign in with either a College UID (e.g. `22BCS10142`) or an institutional email address.
 3. **Database-Backed Stateful Sessions with Peppered HMAC-SHA256**:
    - Replaces stateless JWTs with revocable database sessions.
@@ -815,14 +819,17 @@ module.exports = mongoose.model('DocumentChunk', documentChunkSchema);
    - AI generation writes directly to isolated draft fields (`draftStudyResources`, `draftQuizQuestions`, `draftFullNotesMarkdown`). The student API strips drafts, ensuring students only view verified, published curriculum content.
 9. **Shortfall Reporting vs Hallucination Prevention**:
    - When source documents are brief, Gemini returns only verified questions and reports an explicit shortfall reason rather than inventing ungrounded examination questions.
-10. **Chapter-Aware RAG Doubt Solving**:
+10. **Chapter-Aware RAG Doubt Solving, Strict Guards & Atomic Migration**:
     - Approved chapter PDFs are chunked into 768-dimensional vector embeddings (`text-embedding-004`) and stored in the `DocumentChunk` collection with page-boundary metadata.
-    - Student doubt questions are embedded and matched against chapter vectors via cosine similarity.
+    - Student doubt questions are embedded and matched against chapter vectors via cosine similarity, with bidirectional vector space compatibility verification (`isFallbackVector`) to detect provider mismatches.
+    - Strict production guards (`STRICT_EMBEDDING=true`, `STRICT_INDEXING=true`) abort indexing on Gemini API failures rather than saving fallback vectors.
+    - Dedicated migration and rollback utilities (`migrateChapter1_1Embeddings.js`, `rollbackChapter1_1Embeddings.js`) use dry-run defaults, pre-flight API checks, JSON backups, and multi-document MongoDB ACID transactions (`session.withTransaction`).
     - Gemini answers are strictly grounded in retrieved chunks with exact `[Page X]` citations. Out-of-scope questions receive an explicit insufficient-context rejection instead of hallucinated answers.
 11. **Semantic Chunking with Page Attribution**:
     - Notes are split into overlapping chunks (~600–1200 chars) respecting paragraph boundaries and preserving start/end page numbers, powering both the RAG system and future vector search.
 12. **Defensive API Hardening**:
     - **Timing Attack Mitigation**: When verifying passwords, if a user identifier does not exist, bcrypt still runs against a constant dummy hash (`DUMMY_PASSWORD_HASH`) to prevent account enumeration.
+    - **Production Origin Fail-Fast**: `server.js` and `authMiddleware.js` omit the `http://localhost:5173` fallback when `NODE_ENV === 'production'`, failing fast if `FRONTEND_ORIGINS` / `FRONTEND_URL` is unconfigured and returning HTTP `403` on disallowed CORS origins.
     - **Explicit Database Targeting**: `server.js` connects with `{ dbName: process.env.MONGO_DB_NAME || 'StuDS' }`, preventing Atlas URIs from misrouting.
     - **Dynamic Media Normalization**: Localhost URLs in media attachments are dynamically rewritten to the active production host.
 
@@ -950,6 +957,8 @@ STUDS provides comprehensive automated test suites located in `backend/scripts/`
 | **Chapter-Aware RAG Suite** (`testRagWorkflow.js`) | `node scripts/testRagWorkflow.js` | **37 test assertions**: Verifies unauthenticated 401 rejection on doubt & RAG admin endpoints, student role isolation, input validation, vector retrieval relevance, page attribution (`[Page X]`), comparative query handling, anti-hallucination insufficient context guardrail, multi-turn follow-ups, and admin document deduplication. |
 | **End-to-End Student Journey** (`verifyStudentWorkflow.js`) | `node scratch/verifyStudentWorkflow.js` | **12 test assertions**: Validates complete 12-step student workflow from authentication and syllabus exploration to RAG query submission, vector similarity retrieval, citation attribution, conversational follow-ups, and anti-hallucination refusal. |
 | **Chapter 1.1 Safe Ingestion & Verification** (`indexChapter1_1.js`) | `npm run index:ch1-1` | Safely chunks and embeds approved Chapter 1.1 PDF into 99 page-aware vector chunks without modifying or reseeding existing notes, quizzes, or resources. |
+| **Chapter 1.1 RAG Migration** (`migrateChapter1_1Embeddings.js`) | `node scripts/migrateChapter1_1Embeddings.js [--execute]` | Migrates Chapter 1.1 chunks to genuine Gemini `text-embedding-004` vectors. Defaults to dry-run preflight; `--execute` creates a JSON backup, validates 768-dim vectors in memory, and swaps records inside a MongoDB ACID transaction. |
+| **Chapter 1.1 RAG Rollback** (`rollbackChapter1_1Embeddings.js`) | `node scripts/rollbackChapter1_1Embeddings.js [--execute]` | Validates chapter-boundary isolation and restores Chapter 1.1 chunks from `backend/backups/chunks_backup_Chapter1_1_latest.json` inside a MongoDB ACID transaction (dry-run by default). |
 | **Study Resources Suite** (`testStudyResourcesWorkflow.js`) | `node scripts/testStudyResourcesWorkflow.js` | Verifies Gemini generation, missing-resource detection, 4-option MCQ structure, and shortfall alert handling. |
 | **API Mapping Suite** (`test_api_mapping.js`) | `node scripts/test_api_mapping.js` | Validates API route mapping and endpoint connectivity across all registered routes. |
 | **UID Index Cleaner** (`cleanUid.js`) | `node scripts/cleanUid.js` | Unsets null UID keys across the user collection to maintain sparse unique index integrity. |
