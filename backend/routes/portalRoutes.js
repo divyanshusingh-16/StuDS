@@ -475,8 +475,8 @@ router.post('/quiz/:chapterId/submit', async (req, res) => {
       return res.status(404).json({ error: 'Chapter content not found.' });
     }
 
-    // Combine questions lookup dictionary
-    const allQuestions = [...(content.quizQuestions || [])];
+    // Combine published questions lookup dictionary (never grade against drafts)
+    const allQuestions = (content.quizQuestions || []).filter(q => q.status === 'published');
     if (content.quizData) {
       content.quizData.forEach((q, idx) => {
         allQuestions.push({

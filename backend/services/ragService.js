@@ -220,6 +220,68 @@ async function indexChapterDocument({
   }
 }
 
+const GEMINI_MIN_SIMILARITY = 0.55;
+const FALLBACK_MIN_SIMILARITY = 0.22;
+
+const QUERY_STOPWORDS = new Set([
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'had', 'her', 'was',
+  'one', 'our', 'out', 'has', 'have', 'been', 'were', 'they', 'this', 'that', 'with',
+  'from', 'what', 'which', 'where', 'when', 'how', 'why', 'who', 'does', 'did', 'into',
+  'about', 'than', 'then', 'them', 'these', 'those', 'their', 'there', 'here', 'will',
+  'would', 'could', 'should', 'between', 'compare', 'explain', 'define', 'describe',
+  'formula', 'calculate', 'find', 'give', 'list', 'state', 'tell', 'best', 'most'
+]);
+
+function extractQueryKeywords(query) {
+  const tokens = (String(query || '').toLowerCase().match(/\b[a-z0-9]{3,}\b/g) || [])
+    .filter(t => !QUERY_STOPWORDS.has(t));
+  return Array.from(new Set(tokens));
+}
+
+/**
+ * Computes a chapter-agnostic rerank score for chunks that already passed
+ * dense cosine similarity thresholding, favoring primary explanatory sections
+ * with matching headings over dense multi-topic bullet summaries or review lists.
+ */
+function computeRerankScore(denseScore, chunkText, queryKeywords) {
+  if (!chunkText || queryKeywords.length === 0) return denseScore;
+
+  const lowerText = chunkText.toLowerCase();
+  const matchedTokens = queryKeywords.filter(kw => lowerText.includes(kw)).length;
+  const tokenCoverage = matchedTokens / queryKeywords.length;
+
+  // Check section/topic heading lines (e.g., "4 Mesh Topology" or short title lines)
+  const lines = chunkText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let bestHeadingRatio = 0;
+  for (const line of lines) {
+    const isNumberedHeading = /^\d+(?:\.\d+)*\s+[A-Z]/.test(line) && line.length <= 80;
+    const isShortTitle = line.length >= 4 && line.length <= 50 && /^[A-Z0-9]/.test(line) && !/[.?!•]$/.test(line);
+    if (!isNumberedHeading && !isShortTitle) continue;
+
+    const lineLower = line.toLowerCase();
+    const lineTokens = (lineLower.match(/\b[a-z0-9]{3,}\b/g) || []).filter(t => !QUERY_STOPWORDS.has(t));
+    if (lineTokens.length === 0) continue;
+
+    const headingMatches = lineTokens.filter(lt => queryKeywords.includes(lt)).length;
+    if (headingMatches > 0) {
+      const ratio = headingMatches / lineTokens.length;
+      if (ratio > bestHeadingRatio) bestHeadingRatio = ratio;
+    }
+  }
+
+  // Penalize dense multi-topic bulleted cheat-sheets or end-of-chapter review question lists
+  const bulletCount = (chunkText.match(/•/g) || []).length;
+  const questionListCount = (chunkText.match(/\?\s*(?:\r?\n|$)/g) || []).length;
+  let summaryPenalty = 0;
+  if (bulletCount >= 7 && bestHeadingRatio === 0) {
+    summaryPenalty += 0.04;
+  } else if (questionListCount >= 3) {
+    summaryPenalty += 0.04;
+  }
+
+  return denseScore + (0.05 * tokenCoverage) + (0.12 * bestHeadingRatio) - summaryPenalty;
+}
+
 /**
  * Retrieves relevant chunks for a student query, strictly filtered by chapter and published status.
  */
@@ -229,7 +291,7 @@ async function retrieveRelevantChunks({
   semester = null,
   isPublishedOnly = true,
   topK = 4,
-  minSimilarity = 0.22
+  minSimilarity = null
 }) {
   if (!query || typeof query !== 'string' || !chapterId) {
     return { chunks: [], count: 0, query: query || '' };
@@ -262,10 +324,18 @@ async function retrieveRelevantChunks({
     console.warn(`[RAG Compatibility Alert] Vector space mismatch! Stored chunks are ${chunkIsFallback ? 'fallback' : 'Gemini'} but query vector is ${queryIsFallback ? 'fallback' : 'Gemini'}.`);
   }
 
-  // Calculate similarity and rank
+  // Calibrated threshold: 0.55 for 768-dim gemini-embedding-001, 0.22 for deterministic fallback
+  const effectiveMinSimilarity = typeof minSimilarity === 'number'
+    ? minSimilarity
+    : (queryIsFallback ? FALLBACK_MIN_SIMILARITY : GEMINI_MIN_SIMILARITY);
+
+  const queryKeywords = extractQueryKeywords(query);
+
+  // Calculate similarity, apply calibrated threshold, and rerank passing candidates
   const scoredChunks = candidateChunks
     .map(chunk => {
-      const score = cosineSimilarity(queryEmbedding, chunk.embedding || []);
+      const denseScore = cosineSimilarity(queryEmbedding, chunk.embedding || []);
+      const rerankScore = computeRerankScore(denseScore, chunk.text, queryKeywords);
       return {
         chunkIndex: chunk.chunkIndex,
         text: chunk.text,
@@ -275,18 +345,20 @@ async function retrieveRelevantChunks({
         docTitle: chunk.docTitle,
         sourcePdfUrl: chunk.sourcePdfUrl,
         sourcePdfName: chunk.sourcePdfName,
-        score: Number(score.toFixed(4))
+        score: Number(denseScore.toFixed(4)),
+        _rerankScore: rerankScore
       };
     })
-    .filter(item => item.score >= minSimilarity)
-    .sort((a, b) => b.score - a.score);
+    .filter(item => item.score >= effectiveMinSimilarity)
+    .sort((a, b) => b._rerankScore - a._rerankScore);
 
-  const topChunks = scoredChunks.slice(0, topK);
+  const topChunks = scoredChunks.slice(0, topK).map(({ _rerankScore, ...chunk }) => chunk);
 
   return {
     chunks: topChunks,
     count: topChunks.length,
     totalCandidates: candidateChunks.length,
+    minSimilarityUsed: effectiveMinSimilarity,
     query
   };
 }
@@ -319,19 +391,18 @@ async function answerStudentDoubt({
     throw new Error('Chapter content not found.');
   }
 
-  // 2. Retrieve relevant chunks strictly for this chapter
+  // 2. Retrieve relevant chunks strictly for this chapter (uses provider-calibrated minSimilarity)
   const retrieval = await retrieveRelevantChunks({
     query: cleanQuestion,
     chapterId,
     isPublishedOnly: true,
-    topK: 4,
-    minSimilarity: 0.22
+    topK: 4
   });
 
-  const { chunks } = retrieval;
+  const { chunks, minSimilarityUsed = GEMINI_MIN_SIMILARITY } = retrieval;
 
   // 3. Insufficient context guardrail
-  if (!chunks || chunks.length === 0 || (chunks[0] && chunks[0].score < 0.22)) {
+  if (!chunks || chunks.length === 0 || (chunks[0] && chunks[0].score < minSimilarityUsed)) {
     return {
       answer: "The provided study materials for this chapter do not contain sufficient information to answer this question accurately. Please refer to your lecture notes, prescribed textbook, or consult your course instructor for further details on this concept.",
       sources: [],
@@ -365,7 +436,7 @@ async function answerStudentDoubt({
   if (genAI && process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.length > 10) {
     try {
       const model = genAI.getGenerativeModel({
-        model: 'gemini-1.5-flash',
+        model: 'gemini-3.5-flash-lite',
         systemInstruction: `You are the StuDS Academic AI Doubt Solver for university college students.
 Your duty is to provide clear, thorough, and strictly grounded explanations based ONLY on the provided textbook excerpts.
 Rules:

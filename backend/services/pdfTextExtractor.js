@@ -72,7 +72,7 @@ async function extractWithGeminiOcr(pdfBuffer) {
   }
 
   try {
-    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+    const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite' });
     const base64Data = pdfBuffer.toString('base64');
 
     const result = await model.generateContent([

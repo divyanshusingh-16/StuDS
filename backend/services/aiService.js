@@ -12,7 +12,7 @@ async function generateChapterSummary(chapterContentMarkdown) {
   const trimmedInput = chapterContentMarkdown.slice(0, MAX_INPUT_CHARS);
 
   const model = genAI.getGenerativeModel({
-    model: 'gemini-1.5-flash',
+    model: 'gemini-3.5-flash-lite',
     systemInstruction: SYSTEM_INSTRUCTION,
   });
 

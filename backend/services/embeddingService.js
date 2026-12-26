@@ -101,7 +101,7 @@ function generateDeterministicEmbedding(text) {
 }
 
 /**
- * Generates an embedding vector for a single text using Gemini text-embedding-004
+ * Generates an embedding vector for a single text using Gemini gemini-embedding-001 (768-dim)
  * with fallback to deterministic vectorizer.
  * 
  * Strict Mode (options.strict or STRICT_EMBEDDING=true):
@@ -117,10 +117,16 @@ async function generateEmbedding(text, options = {}) {
 
   if (!externalProviderDisabled && genAI && process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.length > 10) {
     try {
-      const model = genAI.getGenerativeModel({ model: 'text-embedding-004' });
-      const result = await model.embedContent(trimmed);
-      if (result?.embedding?.values && result.embedding.values.length > 0) {
+      const model = genAI.getGenerativeModel({ model: 'gemini-embedding-001' });
+      const result = await model.embedContent({
+        content: { parts: [{ text: trimmed }] },
+        outputDimensionality: EMBEDDING_DIMENSION
+      });
+      if (result?.embedding?.values && result.embedding.values.length === EMBEDDING_DIMENSION) {
         return result.embedding.values;
+      }
+      if (isStrict) {
+        throw new Error(`[EmbeddingService] Gemini gemini-embedding-001 returned unexpected dimension: ${result?.embedding?.values?.length}.`);
       }
     } catch (err) {
       externalProviderDisabled = true;
@@ -129,7 +135,7 @@ async function generateEmbedding(text, options = {}) {
         generateEmbedding._loggedWarning = true;
       }
       if (isStrict) {
-        throw new Error(`[EmbeddingService] Gemini text-embedding-004 failed: ${err.message}. Fallback prohibited.`);
+        throw new Error(`[EmbeddingService] Gemini gemini-embedding-001 failed: ${err.message}. Fallback prohibited.`);
       }
     }
   } else if (isStrict) {
@@ -170,7 +176,7 @@ function isFallbackVector(vector, text) {
 function getVectorizerInfo() {
   const isConfigured = Boolean(!externalProviderDisabled && genAI && process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.length > 10);
   return {
-    primaryModel: 'text-embedding-004',
+    primaryModel: 'gemini-embedding-001',
     dimensions: EMBEDDING_DIMENSION,
     isExternalActive: isConfigured,
     activeProvider: isConfigured ? 'gemini' : 'fallback'

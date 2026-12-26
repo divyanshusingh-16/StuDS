@@ -2,12 +2,12 @@
  * STUDS — Chapter 1.1 RAG Embedding Migration Script
  * 
  * Safely migrates Chapter 1.1 DocumentChunk records from deterministic fallback vectors
- * to genuine Google Gemini text-embedding-004 (768 dimensions).
+ * to genuine Google Gemini gemini-embedding-001 (768 dimensions).
  * 
  * Safety Features:
  * - Default Dry-Run Mode (only modifies DB when --execute flag is passed)
  * - Automatic JSON backup to backend/backups/ before any modification
- * - Pre-flight verification of Gemini text-embedding-004 API connectivity
+ * - Pre-flight verification of Gemini gemini-embedding-001 API connectivity
  * - Strict Zero-Fallback Policy: fails immediately if any vector cannot be generated
  * - In-memory pre-computation and batch validation of all 99 vectors before DB write
  * - Full preservation of chapterId, noteId, page boundaries, text, and publication status
@@ -35,12 +35,12 @@ const isExecute = process.argv.includes('--execute');
 
 async function migrateChapter1_1Embeddings() {
   console.log('================================================================');
-  console.log('   STUDS Chapter 1.1 RAG Vector Migration (Gemini text-embedding-004)');
+  console.log('   STUDS Chapter 1.1 RAG Vector Migration (Gemini gemini-embedding-001)');
   console.log(`   Mode: ${isExecute ? 'LIVE EXECUTION (--execute)' : 'DRY-RUN / PREFLIGHT (Safe)'}`);
   console.log('================================================================\n');
 
   // ── Step 1: Pre-Flight Check on Gemini API Key ───────────────────────────
-  console.log('--- Step 1: Gemini text-embedding-004 Pre-Flight Verification ---');
+  console.log('--- Step 1: Gemini gemini-embedding-001 Pre-Flight Verification ---');
   if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY.length < 10) {
     console.error('❌ [FATAL] GEMINI_API_KEY is missing or too short in backend/.env.');
     console.error('   Migration aborted. No database records modified.\n');
@@ -50,13 +50,16 @@ async function migrateChapter1_1Embeddings() {
   const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
   let embeddingModel;
   try {
-    embeddingModel = genAI.getGenerativeModel({ model: 'text-embedding-004' });
-    const preflightTest = await embeddingModel.embedContent('Computer Networks Chapter 1.1 RAG Migration Preflight');
+    embeddingModel = genAI.getGenerativeModel({ model: 'gemini-embedding-001' });
+    const preflightTest = await embeddingModel.embedContent({
+      content: { parts: [{ text: 'Computer Networks Chapter 1.1 RAG Migration Preflight' }] },
+      outputDimensionality: EXPECTED_DIMENSIONS
+    });
     const testValues = preflightTest?.embedding?.values;
     if (!Array.isArray(testValues) || testValues.length !== EXPECTED_DIMENSIONS) {
       throw new Error(`Unexpected embedding dimension: ${testValues?.length} (expected ${EXPECTED_DIMENSIONS})`);
     }
-    console.log(`✅ [PASS] Gemini text-embedding-004 is ACTIVE and verified (returned ${testValues.length}-dim vector).\n`);
+    console.log(`✅ [PASS] Gemini gemini-embedding-001 is ACTIVE and verified (returned ${testValues.length}-dim vector).\n`);
   } catch (apiErr) {
     console.error(`❌ [FATAL] Gemini API pre-flight check failed: ${apiErr.message}`);
     console.error('   Migration aborted. No database records modified.\n');
@@ -111,7 +114,10 @@ async function migrateChapter1_1Embeddings() {
 
     try {
       const trimmedText = chunk.text.slice(0, 8000).trim();
-      const res = await embeddingModel.embedContent(trimmedText);
+      const res = await embeddingModel.embedContent({
+        content: { parts: [{ text: trimmedText }] },
+        outputDimensionality: EXPECTED_DIMENSIONS
+      });
       const vector = res?.embedding?.values;
 
       if (!Array.isArray(vector) || vector.length !== EXPECTED_DIMENSIONS) {
@@ -217,7 +223,7 @@ async function migrateChapter1_1Embeddings() {
     const sample = await DocumentChunk.findOne({ chapterId: CHAPTER_1_1_ID, chunkIndex: 0 });
     const fallbackSim = cosineSimilarity(sample.embedding, generateDeterministicEmbedding(sample.text));
     console.log(`   Sample Chunk 0 Cosine vs Fallback: ${fallbackSim.toFixed(4)} (Expected: < 0.50)`);
-    console.log('   Chapter 1.1 is now operating on authentic Google Gemini text-embedding-004 vectors!\n');
+    console.log('   Chapter 1.1 is now operating on authentic Google Gemini gemini-embedding-001 vectors!\n');
   } catch (dbErr) {
     console.error(`❌ [DATABASE ERROR] Transaction failed, all changes rolled back: ${dbErr.message}`);
     console.error('   Original chunks preserved. Run rollback script if needed: node backend/scripts/rollbackChapter1_1Embeddings.js --execute');
